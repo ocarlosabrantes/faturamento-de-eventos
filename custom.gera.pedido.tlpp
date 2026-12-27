@@ -1,0 +1,378 @@
+#INCLUDE "tlpp-core.th"
+#INCLUDE "tlpp-rest.th"
+#INCLUDE "totvs.ch"
+#INCLUDE "fwmvcdef.ch"
+
+namespace custom.gera.pedido
+ 
+/*/{Protheus.doc} GeraPed
+Gera Pedidos dos Eventos com Titulos Totalmente Baixados e com Vinculo em Algum Evento
+@author carlos.abrantes
+@since 08/09/2026
+/*/
+User Function GeraPed()
+    Local bProcess      := {|oSelf| Executa(oSelf) }   
+    Local aInfoCustom   := {}
+    Local oProcess
+    Local cTitulo       := "Faturamento do Evento"
+    Local cDescri       := "Gera pedidos de vendas dos eventos com titulos totalmente baixados e com vinculo em algum evento"
+    Local cDescriAux    := ""
+
+    oProcess := tNewProcess():New("GeraPed"                         /*cFunction*/    ,;
+                                cTitulo                             /*cTitle*/       ,;
+                                bProcess                            /*bProcess*/     ,;
+                                cDescri                             /*cDescription*/ ,;
+                                                                    /*cPerg*/        ,;
+                                aInfoCustom                         /*aInfoCustom*/  ,;
+                                .T.                                 /*lPanelAux*/    ,;
+                                5                                   /*nSizePanelAux*/,;
+                                cDescriAux                          /*cDescriAux*/   ,;
+                                .T.                                 /*lViewExecute*/ ,;
+                                .T.                                 /*lOneMeter*/    ,;
+                                .T.                                 /*lSchedAuto*/)
+ 
+Return 
+
+/*/{Protheus.doc} Executa
+Executa a Geracao dos Pedidos de Vendas
+@author carlos.abrantes
+@since 08/09/2026
+/*/
+Static Function Executa(oProcess)  
+    Local nCount as numeric
+    Local nPeds as numeric
+    Local lContinua as logical
+
+    Private cAlias as character
+    cAlias := ""
+
+    Z01->( DbSetOrder(1) ) // Z01_FILIAL+Z01_ID
+    Z02->( DbSetOrder(2) ) // Z02_FILIAL+Z02_PREFIX+Z02_NUM+Z02_PARCEL+Z02_TIPO
+
+    FWMsgRun(, {|oSay| ExecSQL(oSay) }, "Processando", "Executando a consulta...")
+
+    nCount := (cAlias)->( CntRegs() )
+    nPeds := 0
+    oProcess:SetRegua1(nCount)        
+
+    (cAlias)->( DbGotop() )
+    Do While (cAlias)->( !Eof() ) 
+        oProcess:IncRegua1("Gerando pedidos de vendas...")  
+        // Posiciona no Titulo a Receber Referente ao Evento
+        SE1->( DbGoTo( (cAlias)->REGNUM ) )
+        If SE1->( RecNo() ) == (cAlias)->REGNUM
+            // Posiciona no Evento
+            If Z01->( DbSeek( xFilial("Z01") + SE1->E1_XEVENTO ) )
+                // Verificar se o Participante Possui Pedido de Vendas Gerado
+                lContinua := .T.
+                If Z02->( DbSeek(xFilial("Z02") + SE1->(E1_PREFIXO+E1_NUM+E1_PARCELA+E1_TIPO) ) )
+                    lContinua := .F.
+                EndIf
+
+                If lContinua
+                    // Geracao do Pedido de Vendas
+                    If IncPdVen()
+                        // Vincular a Participacao do Cliente na Z02-Participantes
+                        IncParti() // Via ExecAuto MVC
+                        //IncParRL() // Via RecLock
+                        nPeds++
+                    EndIf
+                EndIf
+            EndIf
+        EndIf
+
+        (cAlias)->( DbSkip() )
+    EnddO
+
+    (cAlias)->( DbCloseArea() )
+
+    FWAlertSuccess("Processo concluido com sucesso! Foram gerados " + AllTrim(Str(nPeds)) + " pedidos", "Faturamento do evento" ) 
+
+Return
+
+/*/{Protheus.doc} ExecSQL
+Executa a Query para Buscar os Titulos Baixados e com Vinculo em Algum Evento
+@author carlos.abrantes
+@since 08/09/2026
+/*/
+Static Function ExecSQL(oSay)
+    Local cQuery        as character
+    Local aBindParam    as array
+    
+    cQuery := "SELECT R_E_C_N_O_ AS REGNUM "
+    cQuery += "FROM " + RetSQLName("SE1") + " SE1 "
+    cQuery += "WHERE E1_FILIAL = ? "
+    cQuery += "     AND E1_SALDO = 0 "
+    cQuery += "     AND E1_XEVENTO <> ? "
+    cQuery += "     AND D_E_L_E_T_ = ? "
+    
+    cQuery := ChangeQuery(cQuery)
+    
+    // Os Parametros DEVEM ser Enviados na Mesma Ordem em que Aparecem na Query.
+    aBindParam := {xFilial("SE1"), ' ', ' '}
+    
+    cAlias := MPSysOpenQuery(cQuery,,,,aBindParam)
+ 
+Return
+
+/*/{Protheus.doc} CntRegs
+Contagem de registros
+@author carlos.abrantes
+@since 08/09/2026
+/*/
+Static Function CntRegs()  
+    Local nCount as numeric
+    nCount := 0
+
+    (cAlias)->( DbGotop() )
+    Do While (cAlias)->( !Eof() ) 
+        nCount++
+        
+        (cAlias)->( DbSkip() )
+    EnddO
+
+Return nCount
+
+/*/{Protheus.doc} IncPdVen
+Geracao do pedido de vendas
+@author carlos.abrantes
+@since 10/09/2026
+/*/
+Static Function IncPdVen()
+    Local cB1Cod    := Z01->Z01_PROD
+    Local cF4TES    := Z01->Z01_TES
+    Local cE4Codigo := Z01->Z01_COND
+    Local cA1Cod    := SE1->E1_CLIENTE
+    Local cA1Loja   := SE1->E1_LOJA
+    Local nValor    := Z01->Z01_VALOR
+    Local aCabec    := {}
+    Local aItens    := {}
+    Local aLinha    := {}
+    Local nOpcX     := 3
+    Local lRet      := .T.
+
+    Private lMsErroAuto    := .F.
+    Private lAutoErrNoFile := .F.
+    
+    SA1->(dbSetOrder(1))
+    SB1->(dbSetOrder(1))
+    SE4->(dbSetOrder(1))
+    SF4->(dbSetOrder(1))
+    SC5->(dbSetOrder(1))
+    
+    SB1->(DbSeek(xFilial("SB1") + cB1Cod))
+    SF4->(DbSeek(xFilial("SF4") + cF4TES))
+    SE4->(DbSeek(xFilial("SE4") + cE4Codigo))
+    SA1->(DbSeek(xFilial("SA1") + cA1Cod + cA1Loja))
+ 
+    aadd(aCabec, {"C5_TIPO",    "N",       Nil})
+    aadd(aCabec, {"C5_CLIENTE", cA1Cod,    Nil})
+    aadd(aCabec, {"C5_LOJACLI", cA1Loja,   Nil})
+    aadd(aCabec, {"C5_CONDPAG", cE4Codigo, Nil})
+ 
+    aadd(aLinha,{"C6_ITEM",    StrZero(1,2),    Nil})
+    aadd(aLinha,{"C6_PRODUTO", cB1Cod,          Nil})
+    aadd(aLinha,{"C6_QTDVEN",  1,               Nil})
+    aadd(aLinha,{"C6_PRCVEN",  nValor,          Nil})
+    aadd(aLinha,{"C6_PRUNIT",  nValor,          Nil})
+    aadd(aLinha,{"C6_VALOR",   nValor,          Nil})
+    aadd(aLinha,{"C6_TES",     cF4TES,          Nil})
+    aadd(aItens, aLinha)
+ 
+    MSExecAuto({|a, b, c, d| MATA410(a, b, c, d)}, aCabec, aItens, nOpcX, .F.)
+    If lMsErroAuto // erro na inclusao do pedido de vendas
+        lRet := .F.
+        MostraErro()
+    EndIf
+
+Return lRet
+
+/*/{Protheus.doc} IncParti
+Vinculo do participante ao evento via ExecAuto MVC
+@author carlos.abrantes
+@since 27/09/2026
+/*/
+Static Function IncParti()
+    Local oModel, oAux, oStruct
+    Local nI        := 0
+    Local nJ        := 0
+    Local nPos      := 0
+    Local lRet      := .T.
+    Local aAux      := {}
+    Local nItErro   := 0
+    Local lAux      := .T.
+    
+    //Local cMaster       := "Z01"
+    Local cDetail       := "Z02"
+    Local aCpoDetail    := {} 
+
+    Z01->( DbSeek( xFilial("Z01") + SE1->E1_XEVENTO ) )
+
+    oModel := FWLoadModel( "custom.cadastros.evento.EventoZ01" )
+    oModel:SetOperation( 4 ) // 3 Inclusao / 4 Alteracao / 5 Exclusao
+    oModel:Activate()
+    
+    //oAux := oModel:GetModel( cMaster + 'MASTER' )
+    //If !( lAux := oModel:SetValue( cMaster + 'MASTER', "Z01_DESCR", Z01->Z01_DESCR ) )
+    //    lRet := .F.
+    //EndIf
+    
+    If lRet
+        aAux        := {}
+        aAdd( aAux, { 'Z02_ID'     , SE1->E1_XEVENTO    })
+        aAdd( aAux, { 'Z02_CLIENT' , SE1->E1_CLIENTE    })
+        aAdd( aAux, { 'Z02_LOJA'   , SE1->E1_LOJA       })
+        aAdd( aAux, { 'Z02_NOME'   , SA1->A1_NOME       })
+        aAdd( aAux, { 'Z02_BAIXA'  , SE1->E1_BAIXA      })
+        aAdd( aAux, { 'Z02_PEDIDO' , SC5->C5_NUM        })
+        aAdd( aAux, { 'Z02_DTPED'  , SC5->C5_EMISSAO    })
+        aAdd( aAux, { 'Z02_PREFIX' , SE1->E1_PREFIXO    })
+        aAdd( aAux, { 'Z02_NUM'    , SE1->E1_NUM        })
+        aAdd( aAux, { 'Z02_PARCEL' , SE1->E1_PARCELA    })
+        aAdd( aAux, { 'Z02_TIPO'   , SE1->E1_TIPO       })
+        aAdd( aCpoDetail, aAux )
+
+        // Instanciamos apenas a parte do modelo referente aos dados do item
+        oAux := oModel:GetModel( cDetail + 'DETAIL' )
+        
+        // Obtemos a estrutura de dados do item
+        oStruct := oAux:GetStruct()
+        aAux := oStruct:GetFields()
+        nItErro := 0
+        
+        For nI := 1 To Len( aCpoDetail )
+            // Inclui uma linha nova
+            // ATENCAO: Os itens sao criados em uma estrutura de grid (FORMGRID), portanto ja e criada uma primeira linha em branco automaticamente; 
+            // desta forma, comecamos a inserir novas linhas a partir da 2 vez
+            Z02->( DbSetOrder(1) ) // Z02_FILIAL+Z02_ID+Z02_PREFIX+Z02_NUM+Z02_PARCEL+Z02_TIPO
+            If Z02->( DbSeek( xFilial("Z02") + SE1->E1_XEVENTO ) )
+                oAux:AddLine()
+            EndIf
+            
+            For nJ := 1 To Len( aCpoDetail[nI] )
+                // Verifica se os campos passados existem na estrutura de item
+                If ( nPos := aScan( aAux, { |x| AllTrim( x[3] ) == AllTrim( aCpoDetail[nI][nJ][1] ) } ) ) > 0
+                    If !( lAux := oModel:SetValue( cDetail + 'DETAIL', aCpoDetail[nI][nJ][1], aCpoDetail[nI][nJ][2] ) )
+                        // Caso a atribuicao nao possa ser feita por algum motivo (validacao, por exemplo), o metodo SetValue retorna .F.
+                        lRet := .F.
+                        nItErro := nI
+                        Exit
+                    EndIf
+                EndIf
+            Next
+            
+            If !lRet
+                Exit
+            EndIf
+        Next
+    EndIf
+    
+    If lRet
+        // Faz-se a validacao dos dados. Note que, diferentemente das tradicionais "rotinas automaticas", neste momento os dados nao sao gravados, sao somente validados.
+        If ( lRet := oModel:VldData() )
+            // Se os dados foram validados, faz-se a gravacao efetiva dos dados (commit)
+            oModel:CommitData()
+        EndIf
+    EndIf
+    
+    If !lRet
+        // Se os dados nao foram validados, obtemos a descricao do erro para gerar LOG ou mensagem de aviso
+        aErro := oModel:GetErrorMessage()
+        AutoGrLog( "Mensagem do erro: " + ' [' + AllToChar( aErro[6] ) + ']' )
+        AutoGrLog( "Mensagem da solucao: " + ' [' + AllToChar( aErro[7] ) + ']' )
+        
+        If nItErro > 0
+            AutoGrLog( "Erro no Item: " + ' [' + AllTrim( AllToChar( nItErro ) ) + ']' )
+        EndIf
+        MostraErro()
+    EndIf
+    
+    // Desativamos o Model
+    oModel:DeActivate()
+
+Return lRet
+
+
+/*/{Protheus.doc} IncParRL
+
+Vinculo do participante ao evento via RecLock
+
+@author carlos.abrantes
+@since 27/09/2026
+/*/
+Static Function IncParRL()
+    Local lRet      := .T.
+
+    RecLock("Z02", .T.)
+        Z02->Z02_FILIAL := xFilial("Z02")
+        Z02->Z02_ID     := Z01->Z01_ID
+        Z02->Z02_CLIENT := SE1->E1_CLIENTE
+        Z02->Z02_LOJA   := SE1->E1_LOJA
+        Z02->Z02_NOME   := SA1->A1_NOME
+        Z02->Z02_BAIXA  := SE1->E1_BAIXA
+        Z02->Z02_PEDIDO := SC5->C5_NUM
+        Z02->Z02_DTPED  := SC5->C5_EMISSAO
+        Z02->Z02_PREFIX := SE1->E1_PREFIXO
+        Z02->Z02_NUM    := SE1->E1_NUM
+        Z02->Z02_PARCEL := SE1->E1_PARCELA
+        Z02->Z02_TIPO   := SE1->E1_TIPO
+    Z02->( MsUnLock() )
+
+Return lRet
+
+
+
+Static Function IncPart()
+    Local aArea     := FWGetArea()
+    Local aAreaZ01  := Z01->( FWGetArea() )
+    Local aAreaZ02  := Z02->( FWGetArea() )
+    Local lRet      := .T.
+    Local cChaveZ02 := ""
+
+    // 1. Valida se o Evento (Cabecalho Z01) existe
+    Z01->( DbSetOrder(1) ) // Z01_FILIAL + Z01_ID (ajuste conforme seu indice 1)
+    If !Z01->( DbSeek( xFilial("Z01") + SE1->E1_XEVENTO ) )
+        lRet := .F.
+    EndIf
+
+    If lRet
+        // 2. Verifica se o participante/titulo ja nao foi inserido na Z02 (evita duplicidade)
+        // Indice 1 conforme seu comentario: Z02_FILIAL+Z02_ID+Z02_PREFIX+Z02_NUM+Z02_PARCEL+Z02_TIPO
+        Z02->( DbSetOrder(1) )
+        cChaveZ02 := xFilial("Z02") + SE1->E1_XEVENTO + SE1->E1_PREFIXO + SE1->E1_NUM + SE1->E1_PARCELA + SE1->E1_TIPO
+
+        If !Z02->( DbSeek( cChaveZ02 ) )
+            // 3. Inicia transacao e grava diretamente na tabela Z02
+            Begin Transaction
+                If RecLock( "Z02", .T. ) // .T. = Inclusao de novo registro
+                    Z02->Z02_FILIAL := xFilial("Z02")
+                    Z02->Z02_ID     := SE1->E1_XEVENTO
+                    Z02->Z02_CLIENT := SE1->E1_CLIENTE
+                    Z02->Z02_LOJA   := SE1->E1_LOJA
+                    Z02->Z02_NOME   := SA1->A1_NOME
+                    Z02->Z02_BAIXA  := SE1->E1_BAIXA
+                    Z02->Z02_PEDIDO := SC5->C5_NUM
+                    Z02->Z02_DTPED  := SC5->C5_EMISSAO
+                    Z02->Z02_PREFIX := SE1->E1_PREFIXO
+                    Z02->Z02_NUM    := SE1->E1_NUM
+                    Z02->Z02_PARCEL := SE1->E1_PARCELA
+                    Z02->Z02_TIPO   := SE1->E1_TIPO
+
+                    Z02->( MsUnlock() ) // Libera o lock e confirma a gravacao do registro
+                Else
+                    lRet := .F.
+                    DisarmTransaction()
+                EndIf
+            End Transaction
+        Else
+            // Registro ja existe (decida se retorna .T. ignorando ou .F. alertando)
+            lRet := .T.
+        EndIf
+    EndIf
+
+    // Restaura os ponteiros originais das tabelas
+    FWRestArea( aAreaZ02 )
+    FWRestArea( aAreaZ01 )
+    FWRestArea( aArea )
+
+Return lRet

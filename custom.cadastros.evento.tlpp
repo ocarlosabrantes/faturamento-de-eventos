@@ -1,0 +1,175 @@
+#Include "tlpp-core.th"
+#Include "tlpp-rest.th"
+#Include "Totvs.ch"
+#Include "FWMVCDef.ch"
+
+namespace custom.cadastros.evento
+
+//PUBLISH USER MODEL REST NAME customCadastrosEvento SOURCE "custom.cadastros.evento.EventoZ01"
+
+/*/{Protheus.doc} EventoZ01
+Cadastro de Eventos e Participantes
+@type EventoZ01
+@author carlos.abrantes
+/*/
+User Function EventoZ01()
+    Local oBrowse As Object
+
+    //Funcao que retorna um objeto browse de uma rotina.
+    //A rotina deve implementar o metodo BrowseDef onde deve retornar o objeto de browse
+    oBrowse := FWLoadBrw("custom.cadastros.evento.EventoZ01")
+
+    //Ativa a browse
+    oBrowse:Activate()
+    oBrowse:DeActivate()
+    oBrowse:Destroy()
+
+    FWFreeObj(oBrowse)
+
+Return Nil
+
+/*/{Protheus.doc} BrowseDef
+Cadastro de Eventos e Participantes
+@type BrowseDef
+@author carlos.abrantes
+/*/
+
+User Function BrowseDef() As Object
+    Local oBrowse As Object
+
+    //Cria o browse
+    oBrowse := FWMBrowse():New()
+    oBrowse:SetAlias("Z01")
+    oBrowse:SetDescription("Cadastro de Eventos e Participantes")
+
+Return oBrowse
+
+/*/{Protheus.doc} MenuDef
+Menu de Opcoes
+@type MenuDef
+@author carlos.abrantes
+/*/
+
+User Function MenuDef() As Array
+	Local aRotina As Array
+	
+    aRotina := {}
+
+	//Adicionando opcoes do menu
+	ADD OPTION aRotina TITLE "Visualizar" ACTION "VIEWDEF.custom.cadastros.evento.EventoZ01" OPERATION OP_VISUALIZAR ACCESS 0
+	ADD OPTION aRotina TITLE "Incluir"    ACTION "VIEWDEF.custom.cadastros.evento.EventoZ01" OPERATION OP_INCLUIR    ACCESS 0
+	ADD OPTION aRotina TITLE "Alterar"    ACTION "VIEWDEF.custom.cadastros.evento.EventoZ01" OPERATION OP_ALTERAR    ACCESS 0
+	ADD OPTION aRotina TITLE "Excluir"    ACTION "VIEWDEF.custom.cadastros.evento.EventoZ01" OPERATION OP_EXCLUIR    ACCESS 0
+
+
+Return aRotina
+
+/*/{Protheus.doc} ModelDef
+Modelo de Dados
+@type ModelDef
+@author carlos.abrantes
+/*/
+
+User Function ModelDef() As Object
+    Local oModel     As Object
+    Local oStructZ01 As Object
+    Local oStructZ02 As Object
+    
+    //Cria o modelo
+    oModel := MPFormModel():New("EventoZ01M", , , {|oMd1| CommitModel(oMd1)})
+
+    //Cria os submodelos
+    oStructZ01 := FWFormStruct(1, "Z01")
+    oStructZ02 := FWFormStruct(1, "Z02")
+
+	//Define os campos
+    oModel:AddFields("Z01MASTER", , oStructZ01)
+
+    //Define as grades
+    oModel:AddGrid("Z02DETAIL","Z01MASTER", oStructZ02)
+
+    //Define a chave primaria
+    oModel:SetPrimaryKey({"Z01_FILIAL", "Z01_ID"})
+
+    //Define a relacao dos submodelos
+    oModel:SetRelation("Z02DETAIL", {{"Z02_FILIAL", "FwXFilial('Z02')"}, {"Z02_ID", "Z01_ID"}}, Z02->(IndexKey( 1 )))
+
+    //Define a descricao do modelo
+    oModel:SetDescription("Cadastro de Eventos e Participantes")
+    
+    //Define os titulos dos submodelos
+    oModel:GetModel("Z01MASTER"):SetDescription("Eventos")
+    oModel:GetModel("Z02DETAIL"):SetDescription("Participantes")
+
+    //Define que determinados campos nao podem ser repetido dentro do grid                                                                                                      
+    oModel:GetModel("Z02DETAIL"):SetUniqueLine({"Z02_ID", "Z02_PREFIX", "Z02_NUM", "Z02_PARCEL", "Z02_TIPO" })
+    
+    //Define que um submodelo e opcional. 
+    //Quando um modelo e opcional ele tem seu preenchimento
+    //nao obrigatario, podendo realizar a gravacaoo dos dados sem preenche-lo
+    oModel:GetModel("Z02DETAIL"):SetOptional(.T.)
+
+    //Define para que nao receba insercoes
+    //oModel:GetModel("Z02DETAIL"):SetNoInsertLine(.T.)
+
+    //Define para que nao receba alteracoes
+    //oModel:GetModel("Z02DETAIL"):SetNoUpdateLine(.T.)
+
+
+Return oModel
+
+/*/{Protheus.doc} ViewDef
+Visualizacao de Dados
+@type ViewDef
+@author carlos.abrantes
+/*/
+
+User Function ViewDef() As Object
+	Local oModel     As Object 
+	Local oStructZ01 As Object 
+	Local oStructZ02 As Object 
+	Local oView      As Object
+
+	//Cria a visualizacao
+	oView := FWFormView():New()
+    
+    //Cria as subvisualizacoes
+    oStructZ01 := FWFormStruct(2, "Z01")
+    oStructZ02 := FWFormStruct(2, "Z02")
+
+    //Recebe o modelo de dados
+    oModel := FWLoadModel("custom.cadastros.evento.EventoZ01")
+
+    //Define o modelo da visualizacao
+	oView:SetModel(oModel)
+    
+    //Cria a estrutura visual de campos
+	oView:AddField("VIEW_Z01", oStructZ01, "Z01MASTER")
+	oView:AddGrid("VIEW_Z02", oStructZ02, "Z02DETAIL")
+
+    //Cria a tela horizontal
+	oView:CreateHorizontalBox("SUPERIOR", 60)
+	oView:CreateHorizontalBox("INFERIOR", 40)
+	
+    //Relaciona a tela com as estruturas visuais
+	oView:SetOwnerView("VIEW_Z01", "SUPERIOR")
+	oView:SetOwnerView("VIEW_Z02", "INFERIOR")
+
+    //Define os titulos das subvisualizacoes
+	oView:EnableTitleView("VIEW_Z01", "Dados do Evento")
+	oView:EnableTitleView("VIEW_Z02", "Participantes")
+
+Return oView
+
+/*/{Protheus.doc} CommitModel
+Visualizacao de Dados
+@type CommitModel
+@author carlos.abrantes
+/*/
+
+Static Function CommitModel(oModel As Object) As Logical
+    FWFormCommit(oModel)
+Return .T.
+
+
+
